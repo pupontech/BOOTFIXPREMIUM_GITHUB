@@ -187,6 +187,8 @@ try {
     Check ($r.Code -eq 2 -and @(Get-Changing $r.Calls).Count -eq 0) 'a repair step does not guess between two installs'
     $d = New-Scenario { $f.UsedLetters = @('D', 'X'); $f.Drives.Remove('W'); $f.Locked = @('D') }; $r = Invoke-Step Step-Diagnose.ps1 $d
     Check ($r.Code -eq 10 -and $r.Ids -contains 'NO_WINDOWS' -and $r.Ids -contains 'BITLOCKER_LOCKED' -and $r.Text -match 'manage-bde -unlock D: -RecoveryPassword <key>') 'locked drive and no Windows: says how to unlock it'
+    $d = New-Scenario { $f.UsedLetters = @('D', 'X'); $f.Drives.Remove('W'); $f.Drives['D'] = @{ Root = "$dir\V"; Ready = $true; Format = '' }; $f.Locked = @('D') }; $r = Invoke-Step Step-Diagnose.ps1 $d
+    Check ($r.Code -eq 10 -and $r.Ids -contains 'NO_WINDOWS' -and $r.Ids -contains 'BITLOCKER_LOCKED' -and $r.Text -match 'manage-bde -unlock D: -RecoveryPassword <key>') 'locked drive reported ready with blank format: says how to unlock it'
     $d = New-Scenario { Set-Online }; $r = Invoke-Step Step-RebuildBoot.ps1 $d -More '-Target', 'V'
     Check ($r.Code -eq 2 -and @(Get-Changing $r.Calls).Count -eq 0) 'running Windows: another drive is refused as target'
     $d = New-Scenario; $r = Invoke-Step Step-Diagnose.ps1 $d -NoRunDir

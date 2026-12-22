@@ -72,6 +72,7 @@ if "!BF_RC!"=="0" exit /b 0
 if "!BF_RC!"=="3" goto :text
 echo.
 echo  [ERROR] The window ended with an error, exit !BF_RC!. Read the message above.
+echo          Logs are in the run folder (gui-console.log) or !TEMP!\BootFix\gui-error.log
 echo          The text mode does the same job: BootFix.cmd --text
 pause
 exit /b !BF_RC!

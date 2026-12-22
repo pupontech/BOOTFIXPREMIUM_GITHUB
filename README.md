@@ -1,107 +1,132 @@
 # BootFix
 
-BootFix finds out why a Windows PC does not start and repairs the common causes: missing or damaged
-boot files, a broken boot configuration (BCD), a stuck Safe Mode setting, a half-installed update,
-and storage driver settings behind stop code 0x7B.
+BootFix checks why a Windows 10 or 11 PC will not start and repairs the common causes: missing or
+damaged boot files, a broken BCD, a stuck Safe Mode flag, a half-installed update, missing system
+files, and disabled NVMe/AHCI storage drivers behind stop code 0x7B.
 
-It checks first and changes nothing by itself. Each repair shows the exact commands, makes a backup
-where there is something to back up, and runs only after you type a word to approve it. It never
+It checks first and changes nothing on its own. Every repair prints the exact commands, backs up
+what it is about to touch, and waits for you to type a confirmation word before running. It never
 formats or repartitions a disk.
-
-It was written for Windows 10 and 11.
 
 ## Where it runs
 
-| Environment | What you get |
+| Environment | Interface |
 | --- | --- |
-| Recovery command prompt (WinRE), no PowerShell | A plain command menu: rebuild boot files, remove a Safe Mode setting, undo a half-installed update |
-| WinPE stick with PowerShell and .NET | All steps, in a window, or as text when the window cannot load |
-| Windows or Safe Mode | All steps in a window. It works on the running Windows only; the update, storage driver and disk check repairs need the recovery environment |
+| Stock WinRE command prompt (no PowerShell) | Plain command menu: rebuild boot files, remove Safe Mode flags, undo a pending update |
+| WinPE USB stick with PowerShell and .NET | Full 8-step window, or text mode if WPF cannot load |
+| Running Windows or Safe Mode | Full 8-step window on the running OS only (update revert, storage drivers, and disk check require recovery) |
 
-`BootFix.cmd` is the only file to start. It picks the right version.
+Start `BootFix.cmd`. It detects the environment and picks the right front end. Flags: `--text`
+forces text mode; `--cmd` forces the plain command menu.
 
 ## How to run it
 
-Copy the whole folder to a USB stick.
+Unzip the whole `BootFix` folder onto a USB stick.
 
-**From recovery**
+### From recovery
 
-1. Start the PC from Windows install media and press Shift+F10, or open Troubleshoot > Advanced
-   options > Command Prompt.
-2. Find the letter of the stick. Letters differ from the ones in Windows. Try `dir D:\`, `dir E:\`
-   and so on.
-3. Run it, for example `E:\BootFix\BootFix.cmd`.
+1. Boot from Windows install media and press `Shift+F10`, or go to Troubleshoot, Advanced options,
+   Command Prompt.
+2. Find the USB stick letter (letters shift in recovery): try `dir D:\`, `dir E:\`, and so on.
+3. Run `E:\BootFix\BootFix.cmd`.
 
-If you start from a USB stick, start it in the same mode as the installed Windows: the UEFI entry for a
-GPT disk, the legacy/BIOS entry for an MBR disk. BootFix refuses to rebuild boot files when they do
-not match.
+Boot the USB stick in the same mode as the installed Windows: UEFI for a GPT disk, legacy/BIOS for
+an MBR disk. BootFix refuses to rebuild boot files when they do not match.
 
-**In Windows or Safe Mode**
+### From Windows or Safe Mode
 
-Double-click `BootFix.cmd` and accept the administrator prompt. If the window does not work, run
+Double-click `BootFix.cmd` and approve the administrator prompt. If the window fails to open, run
 `BootFix.cmd --text`.
 
-**BitLocker**
+### Locked BitLocker drives
 
-If the Windows drive is locked, unlock it first in the command prompt, then run BootFix again:
+Unlock the drive yourself in Command Prompt, then run BootFix again:
 
-    manage-bde -unlock D: -RecoveryPassword <key>
+    manage-bde -unlock D: -RecoveryPassword <recovery-key>
 
-BootFix never asks for the key. After a boot repair Windows may ask for it, so have it at hand.
+BootFix never asks for or stores a BitLocker key. Have the key ready before repairing boot files,
+since Windows may ask for it on the next boot.
 
 ## Steps
 
-| Step | What it does | Backup |
+| Step | Action | Backup |
 | --- | --- | --- |
-| 1 Diagnose | Checks firmware mode, disk layout, boot files, BCD, start files, pending updates, boot log, storage drivers and disk state. The hidden system partition gets a drive letter for a moment. | Nothing is changed |
-| 2 Rebuild boot files | `bcdboot`, and on BIOS PCs `bootsect`, if available | BCD |
-| 3 Fix boot flags | Removes a Safe Mode setting. Makes Windows the default when recovery is. | BCD |
-| 4 Undo a half-installed update | `dism /RevertPendingActions`. Recovery only. | `pending.xml`, if present |
-| 5 Storage drivers | Lets the Windows NVMe and AHCI drivers load at startup. Can add a driver folder. Recovery only. | SYSTEM registry file |
-| 6 System files | `sfc /scannow`, and DISM RestoreHealth if you ask for it | None: the tools put back Microsoft's own files |
-| 7 Disk check | `chkdsk /f`. Recovery only. | None: it cannot be undone |
-| 8 Diagnose again | The same check after the repairs | Nothing is changed |
+| 1 Diagnose | Checks firmware mode, disk layout, boot files, BCD, core start files, `pending.xml`, boot log, storage drivers, BitLocker lock state, and dirty flag. Temporarily assigns a drive letter to the hidden system partition. | None |
+| 2 Rebuild boot files | Runs `bcdboot`, plus `bootsect /nt60 /mbr` on BIOS PCs when available. | BCD |
+| 3 Fix boot flags | Clears `safeboot` and `safebootalternateshell`, and restores Windows as default when WinRE is default. | BCD |
+| 4 Undo pending update | Runs `dism /RevertPendingActions` (recovery only). | `pending.xml` |
+| 5 Storage drivers | Resets `stornvme` and `storahci` `Start` to `0`, clears `StartOverride`, and can inject an INF driver folder via DISM (recovery only). | `SYSTEM` hive and logs |
+| 6 System files | Runs `sfc /scannow`, plus DISM `RestoreHealth` if requested. | None |
+| 7 Disk check | Runs `chkdsk /f` (recovery only). | None (cannot be undone) |
+| 8 Diagnose again | Repeats step 1 after repairs. | None |
 
-"Diagnose only" runs step 1. "Boot repair" runs 1, 2, 3 and 8. "Full repair" runs all of them. A step
-that finds nothing to do says so and ends.
+"Diagnose only" runs step 1. "Boot repair" runs steps 1, 2, 3, and 8. "Full repair" runs steps 1
+through 8.
 
-Reports, logs and backups go to `BootFix\<date-time>` on the Windows drive. If that drive cannot be
-written to, they go to the BootFix folder or the temp folder. The command version uses
-`BootFix\backup-<number>` on the Windows drive.
+Steps that find nothing to change exit without prompting.
 
-### Putting a backup back
+## Logs and backups
 
-- BCD from step 2 or 3: copy `BCD-file-*.bak` over `\EFI\Microsoft\Boot\BCD` (UEFI) or `\Boot\BCD`
-  (BIOS) on the system partition. In a running Windows you can use
-  `bcdedit /import <path>\BCD-export-*.bak` instead.
-- Registry from step 5: from recovery, copy `SYSTEM.bak` over `\Windows\System32\config\SYSTEM`. Do the
-  same with the `.LOG1` and `.LOG2` files.
+Each run writes to `BootFix\<date-time>\` on the Windows drive. If that drive is not writable, logs
+fall back to `BootFix-runs\<date-time>\` next to `BootFix.cmd`, or `%TEMP%\BootFix\`.
 
-## Limits
+Key files to attach if something fails:
+- `diagnose.log`, `rebuild.log`, `flags.log`, `revert.log`, `drivers.log`, `system.log`, `chkdsk.log`:
+  per-step transcript with environment details (PS version, OS build, UI culture, code pages, drive
+  scan), every external command, resolved exe path, stdout/stderr, exit code, duration, and full
+  exception stack on failure.
+- `<step>.json` and `findings.json` / `report.txt`: structured step results and findings.
+- `gui-console.log` and `gui-error.log` (window mode), or `console.log` (text mode).
+- `bootfix-minimal.log` (plain command menu): written to `%TEMP%\` during read-only checks and
+  copied into `BootFix\backup-<n>\` once you approve a repair.
+- Startup crashes before a run folder exists go to `BootFix-runs\bootfix-crash-*.log` or
+  `%TEMP%\BootFix\`.
 
-- `bcdboot` with a named partition does not add a "Windows Boot Manager" entry to the UEFI firmware. If
-  the PC still skips the disk after a repair, choose the disk in the firmware boot menu.
-- Rebuilding recreates the start entry of this Windows. Custom settings on it are lost. If automatic
-  recovery is missing afterwards, run `reagentc /enable` in Windows.
-- A few checks need English tool output. On other languages BootFix says it does not know, or stops.
-- A damaged registry file is reported but not repaired.
+### Restoring a backup
 
-## Not verified yet
+- To restore a BCD from step 2 or 3, copy `BCD-file-*.bak` back over `\EFI\Microsoft\Boot\BCD`
+  (UEFI) or `\Boot\BCD` (BIOS) on the system partition. Inside a running Windows you can run
+  `bcdedit /import <path>\BCD-export-*.bak`.
+- To restore a SYSTEM hive from step 5, boot into recovery and copy `SYSTEM.bak` (plus
+  `SYSTEM.LOG1.bak` and `SYSTEM.LOG2.bak` if present) back over `\Windows\System32\config\`.
 
-The automated tests use stand-ins for the Windows tools. These have not been tried:
+## Tested scope and limits
 
-- a run inside real WinRE or WinPE, including whether the window works there
-- any real repair, on any machine
-- reading real `diskpart`, `bcdedit` or `fsutil` output, which needs administrator rights
-- a real BIOS/MBR PC, a real locked BitLocker drive, non-English Windows
-- the administrator prompt (UAC), and clicking through the window by hand
+Tested in VMware Workstation guests (English Windows 10 Enterprise LTSC 2021 eval and Windows 11
+Pro, Hiren's WinPE build 22621.2428, and stock Windows installer WinRE):
 
-Try it on a spare PC or a virtual machine first.
+- UEFI/GPT and legacy BIOS/MBR boot repair, missing EFI directory, and corrupted 21-byte BCD
+- Stuck Safe Mode removal, `stornvme` disabled (real stop code `0x7B`), and offline SFC restoring
+  renamed `hal.dll`
+- Dual-disk isolation (Win11 `C:` + Win10 `D:`)
+- Locked and unlocked BitLocker detection (fixed in this release for WinPE reporting locked drives
+  as `Ready` with a blank `Format`)
+- Cancellation (`exit 3`) across repair scripts and the plain command menu
+- Pending servicing rollback (Win11 WSL feature) and real cumulative-update rollback (Win10
+  `KB5008212`, `pending.xml` cleared, rolled back from `19044.1415` to `19044.1288`, booted to
+  desktop; CBS logged `0x80004005` on reverted startup completion)
 
-## Tests
+Not tested:
+- Physical hardware, OEM UEFI boot menus, or vendor RAID/VMD controllers
+- Non-English Windows or non-English WinPE (for example Hebrew). Running from an English recovery
+  USB against a non-English install avoids most locale issues. Inside a non-English environment,
+  three checks still rely on English tool text: `manage-bde` lock fallback (numeric
+  `FVE_E_LOCKED_VOLUME` still works), `diskpart` MBR `Active: Yes` (skipped when the `Storage`
+  module is present), and `fsutil dirty query`. `BootFix-Minimal.cmd` falls back to manual
+  partition selection when `diskpart` output is not English.
+- UAC prompt interaction by hand
 
-They need no administrator rights and change no boot settings, registry or disks. `Test-Cmd.ps1` maps
-unused drive letters to temp folders while it runs.
+Known behavior:
+- `bcdboot /s` does not create a new UEFI "Windows Boot Manager" NVRAM entry. If the PC skips the
+  repaired disk, select the disk in the firmware boot menu.
+- Rebuilding boot files resets custom boot entry settings. If automatic recovery is missing
+  afterwards, run `reagentc /enable` in Windows.
+- A damaged registry hive is reported, not repaired.
+
+## Automated tests
+
+The test suites need no administrator rights and touch no real boot settings, registry keys, or
+disks (`Test-Cmd.ps1` temporarily maps spare drive letters with `subst`).
 
     powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Core.ps1
     powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Cmd.ps1
@@ -109,5 +134,5 @@ unused drive letters to temp folders while it runs.
 
 ## Credit
 
-A rewrite, forked from [eltonaguiar/BOOTFIXPREMIUM_GITHUB](https://github.com/eltonaguiar/BOOTFIXPREMIUM_GITHUB).
-The earlier code is in the git history.
+Rewrite forked from [eltonaguiar/BOOTFIXPREMIUM_GITHUB](https://github.com/eltonaguiar/BOOTFIXPREMIUM_GITHUB).
+The earlier code is in git history.

@@ -29,6 +29,7 @@ $script:IntelStorage = @('iaStorVD', 'iaStorAC', 'iaStorAVC', 'iaStorA', 'iaStor
 $script:StubDir = ''
 $script:Fixture = $null
 $script:LogPath = ''
+$script:ToolRoot = ''
 $script:LogBuffer = New-Object System.Collections.ArrayList
 $script:CommandLog = New-Object System.Collections.ArrayList
 
@@ -40,6 +41,7 @@ function Get-BFExitCode { param([string]$Name) return [int]$script:Exit[$Name] }
 
 function Initialize-BFCore {
     $script:LogPath = ''
+    $script:ToolRoot = ''
     $script:LogBuffer.Clear()
     $script:CommandLog.Clear()
     $script:StubDir = [string]$env:BOOTFIX_TOOL_STUB
@@ -111,11 +113,14 @@ function Get-BFVolumeFacts {
         $r.Format = $di.DriveFormat; $r.Free = $di.AvailableFreeSpace; $r.Ready = $true
     } catch {
         $e = $_.Exception
+        $hr = ''
         while ($e) {
             # FVE_E_LOCKED_VOLUME: the same number in every language.
             if ($e.HResult -eq [int]0x80310000) { $r.LockedError = $true }
+            if (-not $hr) { $hr = ('0x{0:X8}' -f ($e.HResult -band 0xFFFFFFFFL)) }
             $e = $e.InnerException
         }
+        if (-not $r.LockedError) { Write-BFLog ('Volume facts for ' + $Letter + ': failed (' + $hr + '): ' + $_.Exception.Message) }
     }
     return $r
 }
@@ -130,9 +135,51 @@ function Write-BFLog {
     if (-not $script:LogPath) { return }
     # Opened and closed for each write, so chkdsk can lock the volume the log is on.
     try {
-        [IO.File]::AppendAllText((Resolve-BFPath $script:LogPath), (($script:LogBuffer.ToArray()) -join "`r`n") + "`r`n")
+        [IO.File]::AppendAllText((Resolve-BFPath $script:LogPath), (($script:LogBuffer.ToArray()) -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
         $script:LogBuffer.Clear()
     } catch { }
+}
+
+function Write-BFCrashLog {
+    # When a step fails before Set-BFRunFolder succeeds, persist buffered diagnostics anyway.
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $candidates = @()
+    if ($script:ToolRoot) { $candidates += (Join-BFPath $script:ToolRoot ('BootFix-runs\bootfix-crash-' + $stamp + '.log')) }
+    $candidates += (Join-BFPath ([IO.Path]::GetTempPath()) ('BootFix\bootfix-crash-' + $stamp + '.log'))
+    $text = (($script:LogBuffer.ToArray()) -join "`r`n") + "`r`n"
+    foreach ($c in $candidates) {
+        try {
+            $dir = [IO.Path]::GetDirectoryName($c)
+            if ($dir -and -not [IO.Directory]::Exists($dir)) { $null = [IO.Directory]::CreateDirectory($dir) }
+            [IO.File]::WriteAllText($c, $text, (New-Object System.Text.UTF8Encoding($false)))
+            $script:LogBuffer.Clear()
+            return $c
+        } catch { }
+    }
+    return ''
+}
+
+function Write-BFEnvironmentHeader {
+    param($Context)
+    Write-BFLog ('=== BootFix step ' + $Context.Name + ' ===')
+    Write-BFLog ('ENV   PE=' + $Context.IsPE + ' Online=' + $Context.Online + ' Firmware=' + $Context.Firmware + ' Elevated=' + $Context.Elevated + ' System=' + $Context.SystemLetter + ': Target=' + $Context.Target)
+    Write-BFLog ('ENV   ToolRoot=' + $Context.ToolRoot + ' RunDir=' + $Context.RunDir)
+    $cpIn = ''; $cpOut = ''; $ui = ''
+    try { $cpIn = [string][Console]::InputEncoding.CodePage } catch { $cpIn = '?' }
+    try { $cpOut = [string][Console]::OutputEncoding.CodePage } catch { $cpOut = '?' }
+    try { $ui = [Globalization.CultureInfo]::CurrentUICulture.Name } catch { $ui = '?' }
+    Write-BFLog ('ENV   PS=' + $PSVersionTable.PSVersion + ' OS=' + [Environment]::OSVersion.VersionString + ' 64bitOS=' + [Environment]::Is64BitOperatingSystem + ' 64bitProc=' + [Environment]::Is64BitProcess + ' UICulture=' + $ui + ' CodePageIn=' + $cpIn + ' CodePageOut=' + $cpOut)
+    try {
+        $inst = @($Context.Installs | ForEach-Object { $_.Text })
+        Write-BFLog ('ENV   Installs=(' + $inst.Count + ') ' + ($inst -join ' | '))
+    } catch { }
+    try {
+        foreach ($l in @(Get-BFUsedLetters)) {
+            $vf = Get-BFVolumeFacts $l
+            $mb = $(if ($vf.Free -ge 0) { [string][Math]::Floor($vf.Free / 1MB) + 'MB' } else { '?' })
+            Write-BFLog ('ENV   Drive ' + $l + ': Type=' + $vf.Type + ' Ready=' + $vf.Ready + ' Format=' + $vf.Format + ' Free=' + $mb + ' LockedError=' + $vf.LockedError)
+        }
+    } catch { Write-BFLog ('ENV   Drive scan error: ' + $_.Exception.Message) }
 }
 
 function Write-BFLine {
@@ -196,12 +243,16 @@ function Invoke-BFTool {
         Write-BFLog ('      ' + $Tool + '.exe is not available in this environment')
         return $res
     }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     if ($script:StubDir) {
+        Write-BFLog ('      exe (stub): ' + $exe)
         $r = & (Join-BFPath $script:StubDir 'Tool.ps1') -Tool $Tool -Arguments $Arguments -Script $Script
         $res.ExitCode = [int]$r.ExitCode
         $res.Output = [string[]]@($r.Output)
         if ($Live) { foreach ($l in $res.Output) { Write-Host ('    ' + $l) } }
+        foreach ($l in $res.Output) { if ($l) { Write-BFLog ('      | ' + $l) } }
     } else {
+        Write-BFLog ('      exe: ' + $exe)
         $tmp = ''
         try {
             if ($null -ne $Script -and $Script.Length -gt 0) {
@@ -212,8 +263,8 @@ function Invoke-BFTool {
             Start-BFProcess -Exe $exe -Arguments $Arguments -Result $res -Live:$Live
         } finally { if ($tmp) { try { [IO.File]::Delete($tmp) } catch { } } }
     }
-    foreach ($l in $res.Output) { if ($l) { Write-BFLog ('      | ' + $l) } }
-    Write-BFLog ('      exit ' + $res.ExitCode)
+    $sw.Stop()
+    Write-BFLog ('      exit ' + $res.ExitCode + ' (' + $sw.ElapsedMilliseconds + ' ms)')
     return $res
 }
 
@@ -244,17 +295,20 @@ function Start-BFProcess {
             }
             if ($l -eq '' -and ($out.Count -eq 0 -or $out[$out.Count - 1] -eq '')) { continue }
             [void]$out.Add($l)
+            if ($l) { Write-BFLog ('      | ' + $l) }
             if ($Live) { Write-Host ('    ' + $l) }
         }
         $p.WaitForExit()
         foreach ($l in ($err.Result -split "`r?`n")) {
             $l = $l.Replace([string][char]0, '').TrimEnd()
-            if ($l) { [void]$out.Add($l); if ($Live) { Write-Host ('    ' + $l) } }
+            if ($l) { [void]$out.Add($l); Write-BFLog ('      ! ' + $l); if ($Live) { Write-Host ('    ' + $l) } }
         }
         $Result.ExitCode = [int]$p.ExitCode
     } catch {
         $Result.ExitCode = -1
-        [void]$out.Add('Could not run ' + $Exe + ': ' + $_.Exception.Message)
+        $msg = 'Could not run ' + $Exe + ' (' + $_.Exception.GetType().FullName + '): ' + $_.Exception.Message
+        [void]$out.Add($msg)
+        Write-BFLog ('      ! ' + $msg)
     } finally { if ($p) { $p.Dispose() } }
     $Result.Output = [string[]]$out.ToArray([string])
 }
@@ -376,7 +430,7 @@ function Get-BFInstalls {
 function Get-BFLockedLetters {
     foreach ($l in (Get-BFUsedLetters)) {
         $f = Get-BFVolumeFacts $l
-        if ($f.Ready -or $f.Type -in 'CDRom', 'Network') { continue }
+        if (($f.Ready -and $f.Format) -or $f.Type -in 'CDRom', 'Network') { continue }
         if ($f.LockedError) { $l; continue }
         # ENGLISH TEXT: manage-bde has no exit code for "locked". On other languages the volume is
         # reported as unreadable instead.
@@ -388,6 +442,7 @@ function Get-BFLockedLetters {
 function New-BFContext {
     param([string]$Name, [string]$ToolRoot, [switch]$AllowUnelevated)
     Initialize-BFCore
+    $script:ToolRoot = $ToolRoot
     $sys = $(if ($null -ne $script:Fixture) { [string](Get-BFFixture 'SystemDrive' 'X') } else { [Environment]::SystemDirectory.Substring(0, 1) })
     $isPE = Test-BFRegKey 'HKLM\SYSTEM\CurrentControlSet\Control\MiniNT'
     $ctx = @{
@@ -458,7 +513,7 @@ function Set-BFRunFolder {
     }
     if (-not $Context.RunDir) { throw 'No writable place for the run folder was found.' }
     $script:LogPath = Join-BFPath $Context.RunDir ($Context.Name + '.log')
-    Write-BFLog ('BootFix step ' + $Context.Name + '; recovery environment: ' + $Context.IsPE + '; firmware: ' + $Context.Firmware + '; target: ' + $Context.Target)
+    Write-BFEnvironmentHeader $Context
 }
 
 function Get-BFScratchArgs {
@@ -1168,7 +1223,22 @@ function Write-BFFailure {
     param($Context, $ErrorRecord)
     $m = 'FAILED: ' + $ErrorRecord.Exception.Message
     Write-BFLine $m
-    Write-BFLog ($ErrorRecord.ScriptStackTrace)
+    Write-BFLog ('EXC   Type=' + $ErrorRecord.Exception.GetType().FullName + ' Id=' + $ErrorRecord.FullyQualifiedErrorId)
+    if ($ErrorRecord.InvocationInfo -and $ErrorRecord.InvocationInfo.PositionMessage) {
+        Write-BFLog ('POS   ' + ($ErrorRecord.InvocationInfo.PositionMessage -replace "`r?`n", ' '))
+    }
+    $inner = $ErrorRecord.Exception.InnerException
+    while ($inner) {
+        Write-BFLog ('INNER ' + $inner.GetType().FullName + ': ' + $inner.Message)
+        $inner = $inner.InnerException
+    }
+    if ($ErrorRecord.ScriptStackTrace) { Write-BFLog ('STACK ' + ($ErrorRecord.ScriptStackTrace -replace "`r?`n", ' | ')) }
+    if (-not $script:LogPath) {
+        $crash = Write-BFCrashLog
+        if ($crash) { Write-Host ('Log: ' + $crash) }
+    } elseif ($Context -and $Context.RunDir) {
+        Write-Host ('Log: ' + $script:LogPath)
+    }
     if ($Context) { $Context.Message = $m }
     return $script:Exit.Failed
 }
@@ -1177,9 +1247,13 @@ function Save-BFStepResult {
     param($Context, [int]$ExitCode)
     if (-not $Context -or -not $Context.RunDir) { return }
     $names = @{ 0 = 'Ok'; 2 = 'Failed'; 3 = 'Declined'; 4 = 'Blocked'; 10 = 'Findings' }
+    Write-BFLog ('END   exit=' + $ExitCode + ' (' + [string]$names[$ExitCode] + ') message=' + $Context.Message)
     $doc = [ordered]@{ Step = $Context.Name; Target = $Context.Target; ExitCode = $ExitCode; Result = [string]$names[$ExitCode]; Message = $Context.Message; Finished = (Get-Date).ToString('s'); Commands = @($script:CommandLog.ToArray()) }
     try { [IO.File]::WriteAllText((Resolve-BFPath (Join-BFPath $Context.RunDir ($Context.Name + '.json'))), ($doc | ConvertTo-Json -Depth 4)) }
-    catch { Write-Host ('Could not write the step result: ' + $_.Exception.Message) }
+    catch {
+        Write-BFLog ('Could not write ' + $Context.Name + '.json: ' + $_.Exception.Message)
+        Write-Host ('Could not write the step result: ' + $_.Exception.Message)
+    }
 }
 
 Export-ModuleMember -Function *-BF*

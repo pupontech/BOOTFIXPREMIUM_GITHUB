@@ -26,8 +26,11 @@ if defined BOOTFIX_TEST_BIN (
 if not defined TEMP set "TEMP=!SystemRoot!\Temp"
 set "BM_IN=!TEMP!\bootfix-in-!RANDOM!.txt"
 set "BM_OUT=!TEMP!\bootfix-out-!RANDOM!.txt"
+set "BM_LOG=!TEMP!\bootfix-minimal-!RANDOM!.log"
 set "BM_TEMPLETTER="
 set "BM_RC=0"
+call :log "=== BootFix-Minimal started ==="
+call :log "PE=!BM_ISPE! SystemRoot=!SystemRoot! TEMP=!TEMP!"
 
 echo.
 echo  BootFix, plain command version
@@ -118,6 +121,7 @@ if "!BM_FW!"=="BIOS" if not defined BM_BOOTSECT echo    ^(bootsect.exe was not f
 echo  Custom settings on the old Windows boot entry are not kept.
 call :approve
 if errorlevel 1 goto :operation_done
+call :attach_log
 if "!BM_HASBCD!"=="0" goto :boot_run
 call :backup_bcd
 if errorlevel 1 goto :operation_failed
@@ -126,18 +130,27 @@ if "!BM_BADBCD!"=="0" goto :boot_run
 ren "!BM_BCD!" "BCD.!BM_BACKUPNAME!.bak"
 if exist "!BM_BCD!" goto :rename_failed
 :boot_run
+call :log "RUN bcdboot !BM_W!:\Windows /s !BM_S!: /f !BM_FW!"
 "!BM_BIN!bcdboot.exe" !BM_W!:\Windows /s !BM_S!: /f !BM_FW!
-if errorlevel 1 goto :bcdboot_failed
+set "BM_T=!errorlevel!"
+call :log "EXIT bcdboot !BM_T!"
+if not "!BM_T!"=="0" goto :bcdboot_failed
 if not defined BM_BOOTSECT goto :boot_verify
-"!BM_BOOTSECT!" /nt60 !BM_S!: /mbr
-if errorlevel 1 goto :bootsect_failed
+call :log "RUN bootsect /nt60 !BM_S!: /mbr"
+"!BM_BIN!bootsect.exe" /nt60 !BM_S!: /mbr
+set "BM_T=!errorlevel!"
+call :log "EXIT bootsect !BM_T!"
+if not "!BM_T!"=="0" goto :bootsect_failed
 :boot_verify
 echo.
 echo  The new default boot entry. "device" and "osdevice" should say partition=!BM_W!:
 "!BM_BIN!bcdedit.exe" /store "!BM_BCD!" /enum {default}
-if errorlevel 1 goto :verify_failed
+set "BM_T=!errorlevel!"
+call :log "EXIT bcdedit enum default !BM_T!"
+if not "!BM_T!"=="0" goto :verify_failed
 echo.
 echo  DONE: the boot files were rebuilt.
+call :log "DONE boot files rebuilt"
 if "!BM_HASBCD!"=="1" echo  The old boot configuration is in !BM_BACKUP!
 if "!BM_FW!"=="UEFI" echo  If the PC still skips this disk, choose it in the firmware boot menu: bcdboot /s
 if "!BM_FW!"=="UEFI" echo  does not add a "Windows Boot Manager" entry to the firmware.
@@ -145,16 +158,20 @@ goto :operation_done
 
 :rename_failed
 echo  FAILED: the unreadable BCD could not be renamed. bcdboot was not run.
+call :log "FAILED unreadable BCD could not be renamed"
 goto :operation_failed
 :bcdboot_failed
 echo  FAILED: bcdboot reported an error. Backup, if there was one: !BM_BACKUP!
+call :log "FAILED bcdboot failed"
 if "!BM_BADBCD!"=="1" if not exist "!BM_BCD!" ren "!BM_BCD!.!BM_BACKUPNAME!.bak" BCD
 goto :operation_failed
 :bootsect_failed
 echo  FAILED: the boot files were rebuilt, but bootsect reported an error.
+call :log "FAILED bootsect failed"
 goto :operation_failed
 :verify_failed
 echo  FAILED: the new boot configuration has no readable default entry.
+call :log "FAILED new BCD has no readable default entry"
 goto :operation_failed
 
 rem ==== 2. Safe Mode flags ====================================================
@@ -185,18 +202,27 @@ if defined BM_SAFE echo    bcdedit /store "!BM_BCD!" /deletevalue {default} safe
 if defined BM_ALT echo    bcdedit /store "!BM_BCD!" /deletevalue {default} safebootalternateshell
 call :approve
 if errorlevel 1 goto :operation_done
+call :attach_log
 call :backup_bcd
 if errorlevel 1 goto :operation_failed
 set "BM_BAD="
-if defined BM_SAFE "!BM_BIN!bcdedit.exe" /store "!BM_BCD!" /deletevalue {default} safeboot
-if errorlevel 1 set "BM_BAD=1"
-if defined BM_ALT "!BM_BIN!bcdedit.exe" /store "!BM_BCD!" /deletevalue {default} safebootalternateshell
-if errorlevel 1 set "BM_BAD=1"
+if defined BM_SAFE (
+    call :log "RUN bcdedit /store !BM_BCD! /deletevalue {default} safeboot"
+    "!BM_BIN!bcdedit.exe" /store "!BM_BCD!" /deletevalue {default} safeboot
+    if errorlevel 1 set "BM_BAD=1"
+)
+if defined BM_ALT (
+    call :log "RUN bcdedit /store !BM_BCD! /deletevalue {default} safebootalternateshell"
+    "!BM_BIN!bcdedit.exe" /store "!BM_BCD!" /deletevalue {default} safebootalternateshell
+    if errorlevel 1 set "BM_BAD=1"
+)
 if defined BM_BAD goto :flags_failed
 echo  DONE: the Safe Mode setting was removed. Backup: !BM_BACKUP!
+call :log "DONE safe mode setting removed"
 goto :operation_done
 :flags_failed
 echo  FAILED: bcdedit reported an error. Backup: !BM_BACKUP!
+call :log "FAILED bcdedit deletevalue failed"
 goto :operation_failed
 :flags_nobcd
 echo  The boot configuration is missing or has no readable default entry.
@@ -220,23 +246,31 @@ echo  The update is undone at the next start of Windows, which can take long.
 call :approve
 if errorlevel 1 goto :operation_done
 mkdir "!BM_BACKUP!" >nul 2>&1
+call :attach_log
 mkdir "!BM_SCRATCH!" >nul 2>&1
 copy /b /y "!BM_W!:\Windows\WinSxS\pending.xml" "!BM_BACKUP!\pending.xml" >nul
 if errorlevel 1 goto :revert_nobackup
+call :log "RUN dism /Image:!BM_W!:\ /Cleanup-Image /RevertPendingActions /ScratchDir:!BM_SCRATCH!"
 "!BM_BIN!dism.exe" /Image:!BM_W!:\ /Cleanup-Image /RevertPendingActions /ScratchDir:!BM_SCRATCH!
-if errorlevel 1 goto :revert_failed
+set "BM_T=!errorlevel!"
+call :log "EXIT dism !BM_T!"
+if not "!BM_T!"=="0" goto :revert_failed
 echo  DONE: DISM accepted the request. Restart the PC and give it time.
+call :log "DONE DISM revert accepted"
 goto :operation_done
 :revert_nobackup
 echo  FAILED: pending.xml could not be copied, so nothing was changed.
+call :log "FAILED pending.xml backup failed"
 goto :operation_failed
 :revert_failed
 echo  FAILED: DISM reported an error. Its log is !SystemRoot!\Logs\DISM\dism.log
+call :log "FAILED dism revert failed"
 goto :operation_failed
 
 rem ==== common ends: the temporary letter always goes =========================
 :operation_failed
 set "BM_RC=2"
+echo  Log: !BM_LOG!
 call :close_system_partition
 goto :menu
 :operation_done
@@ -245,15 +279,33 @@ goto :menu
 
 :end
 call :close_system_partition
+call :log "=== BootFix-Minimal finished exit=!BM_RC! ==="
 if exist "!BM_IN!" del "!BM_IN!" >nul 2>&1
 if exist "!BM_OUT!" del "!BM_OUT!" >nul 2>&1
 echo.
+if exist "!BM_LOG!" echo  Log: !BM_LOG!
 echo  Finished. To restart from the recovery prompt: wpeutil reboot
 exit /b !BM_RC!
 
 rem ============================================================================
 rem  Subroutines
 rem ============================================================================
+
+:log
+if not defined BM_LOG exit /b 0
+>>"!BM_LOG!" echo %date% %time%  %~1 2>nul
+exit /b 0
+
+:attach_log
+mkdir "!BM_BACKUP!" >nul 2>&1
+set "BM_NEWLOG=!BM_BACKUP!\bootfix-minimal.log"
+if exist "!BM_LOG!" copy /b /y "!BM_LOG!" "!BM_NEWLOG!" >nul 2>&1
+if exist "!BM_NEWLOG!" (
+    if /i not "!BM_LOG!"=="!BM_NEWLOG!" del "!BM_LOG!" >nul 2>&1
+    set "BM_LOG=!BM_NEWLOG!"
+)
+call :log "Backup folder attached: !BM_BACKUP!"
+exit /b 0
 
 :is_number
 rem %1 = variable name. errorlevel 0 when it holds digits only.

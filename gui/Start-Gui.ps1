@@ -54,9 +54,26 @@ try {
     if ([ScriptGuiDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { $script:DpiMode = 'per-monitor v2' }
 } catch { }
 
+function Write-StartupError {
+    param([string]$Text)
+    $dir = Join-Path ([IO.Path]::GetTempPath()) 'BootFix'
+    try {
+        if (-not [IO.Directory]::Exists($dir)) { $null = [IO.Directory]::CreateDirectory($dir) }
+        $p = Join-Path $dir 'gui-error.log'
+        [IO.File]::AppendAllText($p, (Get-Date -Format 's') + ' ' + $Text + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+        return $p
+    } catch { return '' }
+}
+
 # BootFix: exit 3 = no usable WPF here (common in recovery images); BootFix.cmd then starts the text mode.
 try { Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase }
-catch { Write-Host ('The window cannot be shown here: ' + $_.Exception.Message); exit 3 }
+catch {
+    $msg = 'The window cannot be shown here: ' + $_.Exception.Message
+    Write-Host $msg
+    $lp = Write-StartupError ($msg + "`r`n" + $_.Exception.ToString())
+    if ($lp) { Write-Host ('Log: ' + $lp) }
+    exit 3
+}
 Import-Module (Join-Path $PSScriptRoot 'Gui.Core.psm1') -Force
 # Optional tool-specific hooks (After:/Before:/Summary). No WPF types in there either.
 $toolModule = Join-Path $PSScriptRoot 'Gui.Tool.psm1'
@@ -79,7 +96,13 @@ if ([bool](Get-GuiProp $script:Tool 'RequireAdmin' $false) -and -not $isAdmin -a
 # ---- load the window --------------------------------------------------------------------------
 $xamlText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'MainWindow.xaml'))
 try { $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$xamlText))) }
-catch { Write-Host ('The window cannot be shown here: ' + $_.Exception.Message); exit 3 }
+catch {
+    $msg = 'The window cannot be shown here: ' + $_.Exception.Message
+    Write-Host $msg
+    $lp = Write-StartupError ($msg + "`r`n" + $_.Exception.ToString())
+    if ($lp) { Write-Host ('Log: ' + $lp) }
+    exit 3
+}
 $ui = @{}
 $controlNames = 'TitleText', 'InfoText', 'RunText', 'StepperHost', 'StartPanel', 'StartHeading', 'StartIntro', 'ModesHost', 'BtnStart',
 'RunPanel', 'StatusTitle', 'StatusDetail', 'Busy', 'Banner', 'BannerText', 'CardsHost', 'BtnOpenRun', 'BtnNewRun',
@@ -518,6 +541,12 @@ function Start-Run {
     $ui.InfoText.Text = 'PC: ' + $env:COMPUTERNAME + '     Mode: ' + (Get-ModeLabel $ModeName)
     $ui.RunText.Text = $(if ($run) { 'Run folder: ' + $run } else { '' })
     Show-Panel 'Run'
+    $cpIn = ''; $cpOut = ''; $uiLang = ''
+    try { $cpIn = [string][Console]::InputEncoding.CodePage } catch { $cpIn = '?' }
+    try { $cpOut = [string][Console]::OutputEncoding.CodePage } catch { $cpOut = '?' }
+    try { $uiLang = [Globalization.CultureInfo]::CurrentUICulture.Name } catch { $uiLang = '?' }
+    Write-GuiLogText ('=== BootFix GUI run ===')
+    Write-GuiLogText ('ENV   PS=' + $PSVersionTable.PSVersion + ' OS=' + [Environment]::OSVersion.VersionString + ' UICulture=' + $uiLang + ' CodePageIn=' + $cpIn + ' CodePageOut=' + $cpOut + ' Theme=' + $script:ThemeName + ' DPI=' + $script:DpiMode + ' Admin=' + $isAdmin + ' ToolRoot=' + $ToolRoot)
     Add-ConsoleNote ((Get-ModeLabel $ModeName) + $(if ($run) { '. Run folder: ' + $run } else { '' }))
     Save-Session
     Update-Stepper
@@ -719,8 +748,13 @@ $ui.BtnCopy.add_Click({ try { [System.Windows.Clipboard]::SetText($ui.ConsoleBox
 
 function Write-GuiError {
     param([string]$Text)
-    $errDir = $(if ($script:Session -and $script:Session.RunRoot) { $script:Session.RunRoot } else { $env:TEMP })
-    try { [IO.File]::AppendAllText((Join-Path $errDir 'gui-error.log'), (Get-Date -Format 's') + ' ' + $Text + "`r`n") } catch { }
+    $errDir = $(if ($script:Session -and $script:Session.RunRoot) { $script:Session.RunRoot } else { Join-Path ([IO.Path]::GetTempPath()) 'BootFix' })
+    try {
+        if (-not [IO.Directory]::Exists($errDir)) { $null = [IO.Directory]::CreateDirectory($errDir) }
+        $p = Join-Path $errDir 'gui-error.log'
+        [IO.File]::AppendAllText($p, (Get-Date -Format 's') + ' ' + $Text + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+        return $p
+    } catch { return '' }
 }
 
 # ONE timer on the UI thread polls the running child. No runspaces, no Register-ObjectEvent, no
