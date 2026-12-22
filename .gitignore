@@ -4,3 +4,4 @@ BootFix-runs/
 *.tmp
 Thumbs.db
 desktop.ini
+dist/
