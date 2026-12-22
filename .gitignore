@@ -1,61 +1,6 @@
-# Logs
-LOGS/
-LOGS_MIRACLEBOOT/
-TEST_LOGS/
+BootFix-runs/
 *.log
-*.txt
-!README*.txt
-!DETAILED_CHANGELOG.txt
-!DOCUMENTATION_INDEX.txt
-
-# Archives
-ARCHIVE/
-
-# Test outputs
-TEST_REPORTS/
-LOG_ANALYSIS/
-
-# Temporary files
-*.tmp
 *.bak
-*.swp
-*~
-
-# OS files
-.DS_Store
+*.tmp
 Thumbs.db
 desktop.ini
-
-# IDE files (keep .vscode if needed, but exclude large extensions)
-.vscode/extensions/
-.cursor/
-
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-env/
-venv/
-*.egg-info/
-
-# PowerShell
-*.ps1.bak
-
-# System files
-NTUSER.DAT*
-ntuser.dat*
-*.regtrans-ms
-*.blf
-
-# User-specific
-.lmstudio/
-.pinokio/
-.cache/
-.codex/
-.copilot/
-.gemini/
-
-# Long path issues
-.vscode/extensions/**/node_modules/
