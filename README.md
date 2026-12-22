@@ -19,6 +19,20 @@ formats or repartitions a disk.
 Start `BootFix.cmd`. It detects the environment and picks the right front end. Flags: `--text`
 forces text mode; `--cmd` forces the plain command menu.
 
+## Screenshots
+
+The window follows the Windows light/dark app theme. Below are captures rendered from
+`gui/MainWindow.xaml`, `gui/Gui.Core.psm1`, and `gui/steps.json` (the run view and confirmation
+dialog show example preview text).
+
+| Start screen (light) | Start screen (dark) |
+| --- | --- |
+| ![BootFix start screen, light theme](docs/screenshots/gui-start-light.png) | ![BootFix start screen, dark theme](docs/screenshots/gui-start-dark.png) |
+
+| Run view (example) | Confirmation dialog (example) |
+| --- | --- |
+| ![BootFix run view](docs/screenshots/gui-run-light.png) | ![BootFix confirmation dialog](docs/screenshots/gui-dialog-light.png) |
+
 ## How to run it
 
 Unzip the whole `BootFix` folder onto a USB stick.
